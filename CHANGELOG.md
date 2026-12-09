@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `gadi.storage_for`, which determines the `JobDescription.storage` a job needs from the paths it uses
 - Add `ChargeModel`, the service units (SU) a site charges for a job
 - Add `gadi_charges`, the charge rates of Gadi's queues (`NciCharges` and `NciRate`)
+### Fixed
+
+- Read negative exit statuses, which PBS gives to jobs it ends itself (e.g. -29 for exceeding the walltime)
+  - `JobResult.exit_code` was `None` for these jobs
+- Read the `Service Units` of jobs whose exit status comes with an explanation
 
 ## [0.1.0](https://github.com/MaterialsPhysicsANU/pbspy/releases/tag/v0.1.0) - 2026-07-30
 

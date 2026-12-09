@@ -34,7 +34,10 @@ class JobResult:
     """
 
     exit_code: int | None = None
-    """The exit code of the job if it could be determined, ``None`` otherwise."""
+    """The exit code of the job if it could be determined, ``None`` otherwise.
+
+    It is negative when PBS ended the job itself, e.g. -29 for exceeding its walltime.
+    """
 
     output: str = ""
     """The job output (stdout).

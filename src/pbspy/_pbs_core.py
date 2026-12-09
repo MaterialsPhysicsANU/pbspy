@@ -61,12 +61,16 @@ def _get_job_name(job_id: str, runner: PBSRunner = _LOCAL_RUNNER) -> str:
 
 
 def try_get_exit_code(job_id: str, runner: PBSRunner = _LOCAL_RUNNER) -> int | None:
-    """Return the exit status of a finished PBS job, or ``None`` if unavailable."""
+    """
+    Return the exit status of a finished PBS job, or ``None`` if unavailable.
+
+    The status is negative when PBS ended the job itself, e.g. -29 for exceeding its walltime.
+    """
     process = runner.run(["qstat", "-fx", job_id])
     if process.returncode != 0:
         raise RuntimeError(f"Failed to get job status: {process.stderr.decode('utf-8')}")
     output = process.stdout.decode("utf-8")
-    exit_code_match = re.search(r"Exit_status = (\d+)", output)
+    exit_code_match = re.search(r"Exit_status = (-?\d+)", output)
     if exit_code_match is not None:
         exit_code_group = exit_code_match.group(1)
         assert exit_code_group
@@ -195,13 +199,13 @@ def pbs_get_result(job: Job, runner: PBSRunner = _LOCAL_RUNNER) -> JobResult:
         stats_block = output_split[1].strip()
         stats_block = "\n".join(stats_block.split("\n")[1:])  # Skip "Resource usage on .." line
         pbs_stats = {}
-        pattern = re.compile(r"\s*([^:]+):\s*([^\s]+)")
+        pattern = re.compile(r"([^:\n]+):\s*([^\s]+)")
         for match in pattern.finditer(stats_block):
             key = match.group(1).strip()
             value = match.group(2).strip()
             pbs_stats[key] = value
             if key == "Exit Status":
-                exit_code_match = re.search(r"^\d+", value)
+                exit_code_match = re.search(r"^-?\d+", value)
                 if exit_code_match is not None:
                     exit_code = int(exit_code_match.group())
 
