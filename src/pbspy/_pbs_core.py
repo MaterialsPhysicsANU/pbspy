@@ -7,6 +7,7 @@ to applications that need lower-level PBS state queries.
 
 from __future__ import annotations
 
+import logging
 import re
 import shlex
 import subprocess
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "PBSRunner",
+    "QStatError",
     "pbs_submit",
     "pbs_wait_for_jobs",
     "pbs_get_result",
@@ -27,14 +29,34 @@ __all__ = [
     "try_get_exit_code",
 ]
 
+logger = logging.getLogger(__name__)
+
 _POLL_INTERVAL_SECONDS = 60
+
+# While qstat is failing, polls back off from the interval above, doubling up to this
+_MAX_OUTAGE_POLL_INTERVAL_SECONDS = 600
+
+# qstat normally answers in under a second
+_QSTAT_TIMEOUT_SECONDS = 60
+
+# A job can queue for days, so this limits how long qstat may fail, not how long to wait
+DEFAULT_MAX_OUTAGE_SECONDS = 3600.0
+
+# What qstat and qdel say of a job that has left the queue
+_GONE_MESSAGES = ("has finished", "Unknown Job Id")
+
+
+class QStatError(RuntimeError):
+    """``qstat`` failed, so the state of a job is unknown. It may still be queued or running."""
 
 
 class PBSRunner:
     """Abstracts command execution and file reading for PBS operations. Runs commands locally."""
 
-    def run(self, cmd: list[str], *, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
-        return subprocess.run(cmd, input=input, capture_output=True)
+    def run(
+        self, cmd: list[str], *, input: bytes | None = None, timeout: float | None = None
+    ) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(cmd, input=input, capture_output=True, timeout=timeout)
 
     def read_file(self, path: str) -> str:
         """Read a local file and return its text."""
@@ -45,6 +67,19 @@ class PBSRunner:
 
 
 _LOCAL_RUNNER = PBSRunner()
+
+
+def _qstat(args: list[str], runner: PBSRunner) -> subprocess.CompletedProcess[bytes]:
+    """Run ``qstat``, raising a :class:`QStatError` if it hangs."""
+    try:
+        return runner.run(["qstat", *args], timeout=_QSTAT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise QStatError(f"qstat did not answer within {_QSTAT_TIMEOUT_SECONDS} seconds") from error
+
+
+def _job_number(job_id: str) -> str:
+    """The part of a job id before the server name, which a caller may leave out."""
+    return job_id.split(".")[0]
 
 
 def _get_job_name(job_id: str, runner: PBSRunner = _LOCAL_RUNNER) -> str:
@@ -65,10 +100,13 @@ def try_get_exit_code(job_id: str, runner: PBSRunner = _LOCAL_RUNNER) -> int | N
     Return the exit status of a finished PBS job, or ``None`` if unavailable.
 
     The status is negative when PBS ended the job itself, e.g. -29 for exceeding its walltime.
+
+    Raises:
+        QStatError: If ``qstat`` fails.
     """
-    process = runner.run(["qstat", "-fx", job_id])
+    process = _qstat(["-fx", job_id], runner)
     if process.returncode != 0:
-        raise RuntimeError(f"Failed to get job status: {process.stderr.decode('utf-8')}")
+        raise QStatError(f"Failed to get job status: {process.stderr.decode('utf-8')}")
     output = process.stdout.decode("utf-8")
     exit_code_match = re.search(r"Exit_status = (-?\d+)", output)
     if exit_code_match is not None:
@@ -97,29 +135,60 @@ def pbs_submit(script: str, name: str | None, runner: PBSRunner = _LOCAL_RUNNER)
 def pbs_wait_for_jobs(
     jobs: list[Job],
     on_update: Callable[[str, str | None], None] | None = None,
+    runner: PBSRunner = _LOCAL_RUNNER,
+    max_outage: float | None = DEFAULT_MAX_OUTAGE_SECONDS,
 ) -> None:
     """
     Poll qstat until all jobs in *jobs* have finished.
 
+    qstat is asked once a minute. While it is failing, the wait carries on for up to
+    *max_outage* seconds at a time, asking less often: after 1, 2, 4 and 8 minutes, then
+    every 10.
+
     :param jobs: The jobs to wait for.
-    :param on_update: Optional callback invoked on each status change. Called
-        as ``on_update(job_id, state)`` where *state* is one of ``"Q"``,
-        ``"R"``, ``"E"``, ``"F"`` or ``None`` when the job has disappeared
-        from qstat (finished).
+    :param on_update: Optional callback invoked with the first state of each job and
+        on each status change. Called as ``on_update(job_id, state)`` where *state* is
+        one of ``"Q"``, ``"R"``, ``"E"``, etc. or ``None`` when the job has finished.
+    :param runner: Runs the ``qstat`` commands.
+    :param max_outage: How long qstat may keep failing, in seconds. ``None`` sets no limit.
+    :raises QStatError: If qstat keeps failing for longer than that. The jobs are left as they are.
     """
-    task_done = [False] * len(jobs)
-    while not all(task_done):
-        time.sleep(_POLL_INTERVAL_SECONDS)
-        for i, job in enumerate(jobs):
-            if task_done[i]:
-                continue
-            process = subprocess.run(["qstat", job.job_id], capture_output=True)
-            if process.returncode != 0:
-                output = process.stdout.decode("utf-8")
-                if job.job_id not in output or "has finished" in process.stderr.decode("utf-8"):
-                    task_done[i] = True
-                    if on_update is not None:
-                        on_update(job.job_id, None)
+    pending = list(dict.fromkeys(job.job_id for job in jobs))
+    states: dict[str, str | None] = {}
+    failing_since: float | None = None
+    interval: float = _POLL_INTERVAL_SECONDS
+    while pending:
+        try:
+            latest = pbs_get_states(pending, runner)
+        except QStatError as error:
+            now = time.monotonic()
+            outage = 0.0 if failing_since is None else now - failing_since
+            if max_outage is not None and outage >= max_outage:
+                raise QStatError(
+                    f"Gave up waiting after qstat failed for {outage / 60:.0f} minutes: {error}. "
+                    f"These jobs may still be queued or running: {', '.join(pending)}"
+                ) from error
+            if failing_since is None:
+                failing_since = now
+                interval = _POLL_INTERVAL_SECONDS
+                logger.warning("%s. Still waiting for %s", error, ", ".join(pending))
+            else:
+                interval = min(2 * interval, _MAX_OUTAGE_POLL_INTERVAL_SECONDS)
+            if max_outage is not None:
+                # ask once more at the limit, not a whole interval past it
+                interval = min(interval, max_outage - outage)
+        else:
+            interval = _POLL_INTERVAL_SECONDS
+            if failing_since is not None:
+                failing_since = None
+                logger.warning("qstat is answering again")
+            for job_id, state in latest.items():
+                if on_update is not None and (job_id not in states or states[job_id] != state):
+                    on_update(job_id, state)
+                states[job_id] = state
+            pending = [job_id for job_id in pending if states[job_id] is not None]
+        if pending:
+            time.sleep(interval)
 
 
 def pbs_get_states(job_ids: list[str], runner: PBSRunner = _LOCAL_RUNNER) -> dict[str, str | None]:
@@ -127,30 +196,41 @@ def pbs_get_states(job_ids: list[str], runner: PBSRunner = _LOCAL_RUNNER) -> dic
     Look up the PBS state of each id in *job_ids* with a single ``qstat`` call.
 
     Returns:
-        A mapping of job id -> state (``"Q"``, ``"R"``, ``"E"``, etc.), or ``None`` when the
-        id is no longer listed by ``qstat`` (i.e. the job has finished).
+        A mapping of job id -> state (``"Q"``, ``"R"``, ``"E"``, etc.), or ``None`` when ``qstat``
+        says the job has finished or is unknown.
+
+    Raises:
+        QStatError: If ``qstat`` does not account for every job, e.g. because the PBS server is down.
     """
     if not job_ids:
         return {}
 
-    states: dict[str, str | None] = dict.fromkeys(job_ids)
-    process = runner.run(["qstat", *job_ids])
-    output = process.stdout.decode("utf-8")
+    process = _qstat(job_ids, runner)
 
-    for line in output.splitlines():
+    listed: dict[str, str] = {}
+    for line in process.stdout.decode("utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("Job id") or line.startswith("---"):
             continue
         fields = line.split()
         if len(fields) < 5:
             continue
-        job_id = fields[0]
-        if job_id in states:
-            states[job_id] = fields[4]
+        listed[_job_number(fields[0])] = fields[4]
 
-    # Any id not found in the qstat table is left as None (finished / unknown), matching the
-    # "job_id not in output or has finished" convention used elsewhere in this module.
-    return states
+    gone: set[str] = set()
+    errors: list[str] = []
+    for line in process.stderr.decode("utf-8").splitlines():
+        if any(message in line for message in _GONE_MESSAGES):
+            gone.update(_job_number(word) for word in line.split())
+        elif line.strip():
+            errors.append(line.strip())
+
+    # A missing job has only finished if qstat says so. When qstat fails, every job is missing.
+    if any(_job_number(job_id) not in listed.keys() | gone for job_id in job_ids):
+        reason = "; ".join(errors) or "no error message"
+        raise QStatError(f"qstat failed with exit status {process.returncode} ({reason})")
+
+    return {job_id: listed.get(_job_number(job_id)) for job_id in job_ids}
 
 
 def pbs_delete(job_ids: list[str], runner: PBSRunner = _LOCAL_RUNNER) -> None:
@@ -164,7 +244,7 @@ def pbs_delete(job_ids: list[str], runner: PBSRunner = _LOCAL_RUNNER) -> None:
     process = runner.run(["qdel", *job_ids])
     if process.returncode != 0:
         stderr = process.stderr.decode("utf-8")
-        if "has finished" not in stderr and "Unknown Job Id" not in stderr:
+        if not any(message in stderr for message in _GONE_MESSAGES):
             raise RuntimeError(f"Failed to delete job(s): {stderr.strip()}")
 
 

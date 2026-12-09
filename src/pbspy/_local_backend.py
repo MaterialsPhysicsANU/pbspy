@@ -26,6 +26,13 @@ class LocalBackend(Backend):
     available on ``PATH``.
     """
 
+    def __init__(self, max_outage: float | None = core.DEFAULT_MAX_OUTAGE_SECONDS) -> None:
+        """
+        :param max_outage: How long ``qstat`` may keep failing before :meth:`wait`
+            raises a :class:`~pbspy.QStatError`, in seconds. ``None`` sets no limit.
+        """
+        self.max_outage = max_outage
+
     def submit(self, script: str, name: str | None = None) -> tuple[str, str]:
         """Submit *script* via ``qsub`` and return ``(job_id, job_name)``."""
         return core.pbs_submit(script, name)
@@ -36,7 +43,7 @@ class LocalBackend(Backend):
         on_update: Callable[[str, str | None], None] | None = None,
     ) -> None:
         """Wait for *jobs* to finish."""
-        core.pbs_wait_for_jobs(jobs, on_update)
+        core.pbs_wait_for_jobs(jobs, on_update, max_outage=self.max_outage)
 
     def get_result(self, job: Job) -> JobResult:
         """Return the :class:`~pbspy.JobResult` for a completed job."""

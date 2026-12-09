@@ -46,8 +46,9 @@ class Backend(ABC):
         Wait for *jobs* to finish.
 
         :param jobs: List of :class:`~pbspy.Job` objects.
-        :param on_update: Optional callback ``(job_id, state)`` on each status
-            change. *state* is ``None`` when the job has finished.
+        :param on_update: Optional callback ``(job_id, state)`` with the first
+            state of each job and on each status change. *state* is ``None``
+            when the job has finished.
         """
         ...
 

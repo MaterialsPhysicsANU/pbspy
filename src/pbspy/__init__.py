@@ -4,11 +4,13 @@ Utilities for PBS job submission and output retrieval.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol, Self, TypeAlias
 
 from pbspy._backend import Backend
 from pbspy._local_backend import LocalBackend
+from pbspy._pbs_core import QStatError, pbs_get_states, try_get_exit_code
 
 # Shared LocalBackend instance so all locally-submitted jobs are grouped together
 # when calling Job.wait_all() / Job.result_all(), restoring concurrent polling.
@@ -23,6 +25,9 @@ __all__ = [
     "ChargeModel",
     "Backend",
     "LocalBackend",
+    "QStatError",
+    "pbs_get_states",
+    "try_get_exit_code",
     "gadi",
 ]
 
@@ -92,14 +97,19 @@ class Job:
         self.backend.delete([self.job_id])
 
     @staticmethod
-    def wait_all(jobs: list[Job]) -> None:
+    def wait_all(jobs: list[Job], on_update: Callable[[str, str | None], None] | None = None) -> None:
         """
         Waits for multiple jobs to complete.
+
+        :param jobs: The jobs to wait for.
+        :param on_update: Optional callback ``(job_id, state)`` with the first
+            state of each job and on each status change. *state* is ``None``
+            when the job has finished.
         """
         if not jobs:
             return
         # Group by backend so each backend can wait for its own jobs efficiently
-        _wait_all_grouped(jobs)
+        _wait_all_grouped(jobs, on_update)
 
     @staticmethod
     def result_all(jobs: list[Job]) -> list[JobResult]:
@@ -110,7 +120,7 @@ class Job:
         return [job.backend.get_result(job) for job in jobs]
 
 
-def _wait_all_grouped(jobs: list[Job]) -> None:
+def _wait_all_grouped(jobs: list[Job], on_update: Callable[[str, str | None], None] | None) -> None:
     """Group jobs by backend identity and wait per group."""
     groups: dict[int, tuple[Backend, list[Job]]] = {}
     for job in jobs:
@@ -119,7 +129,7 @@ def _wait_all_grouped(jobs: list[Job]) -> None:
             groups[bid] = (job.backend, [])
         groups[bid][1].append(job)
     for backend, group in groups.values():
-        backend.wait(group)
+        backend.wait(group, on_update)
 
 
 @dataclass(kw_only=True)

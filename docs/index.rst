@@ -113,6 +113,17 @@ The output of a job can be retrieved by calling :py:meth:`~pbspy.Job.result()` o
 
 Wait for multiple jobs to complete with the :py:meth:`~pbspy.Job.result_all()` static method of :class:`~pbspy.Job`.
 
+A wait asks ``qstat`` once a minute, with one call for all its jobs.
+If ``qstat`` fails, the state of the jobs is unknown and the wait carries on, asking less often: after 1, 2, 4 and 8 minutes, then every 10.
+A :class:`~pbspy.QStatError` is raised if it keeps failing for an hour, which leaves the jobs as they are.
+Submit with a different ``max_outage`` to change the limit:
+
+.. code-block:: python
+
+    from pbspy import LocalBackend
+
+    job: Job = job_description.submit(backend=LocalBackend(max_outage=600))
+
 
 License
 -----------------

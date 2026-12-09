@@ -12,8 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `gadi.storage_for`, which determines the `JobDescription.storage` a job needs from the paths it uses
 - Add `ChargeModel`, the service units (SU) a site charges for a job
 - Add `gadi_charges`, the charge rates of Gadi's queues (`NciCharges` and `NciRate`)
+- Add `QStatError`, raised when the state of a job is unknown because `qstat` failed
+- Add `max_outage` to `LocalBackend`, which limits how long a wait carries on while `qstat` is failing (default: one hour)
+- Add `on_update` to `Job.wait_all()`
+- Export `pbs_get_states` and `try_get_exit_code` from `pbspy`
+
+### Changed
+
+- **Breaking**: `pbs_get_states` raises `QStatError` unless `qstat` accounts for every job
+- Waiting for jobs polls immediately, and makes one `qstat` call for all of them
+- Waiting for jobs polls less often while `qstat` is failing, backing off from one minute to ten
+
 ### Fixed
 
+- Do not treat jobs as finished when `qstat` fails
+- Call `on_update` on each status change, rather than only when a job finishes
 - Read negative exit statuses, which PBS gives to jobs it ends itself (e.g. -29 for exceeding the walltime)
   - `JobResult.exit_code` was `None` for these jobs
 - Read the `Service Units` of jobs whose exit status comes with an explanation
