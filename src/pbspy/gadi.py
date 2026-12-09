@@ -1,8 +1,11 @@
-"""Queue resource limits for the Gadi supercomputer (Australia)."""
+"""Queue resource limits and storage for the Gadi supercomputer (Australia)."""
+
+import os
+from pathlib import PurePath
 
 from pbspy import QueueLimits, QueueLimitsMap
 
-__all__ = ["gadi_queue_limits"]
+__all__ = ["gadi_queue_limits", "storage_for"]
 
 gadi_queue_limits: QueueLimitsMap = {
     "normal": QueueLimits(cpus_per_node=48, max_mem_per_node=190, max_jobfs_per_node=400),
@@ -20,3 +23,31 @@ gadi_queue_limits: QueueLimitsMap = {
     "normalsr": QueueLimits(cpus_per_node=104, max_mem_per_node=500, max_jobfs_per_node=400),
     "expresssr": QueueLimits(cpus_per_node=104, max_mem_per_node=500, max_jobfs_per_node=400),
 }
+
+
+def storage_for(*paths: str | os.PathLike[str] | None, extra: str | None = None) -> str:
+    """
+    Return the :attr:`JobDescription.storage <pbspy.JobDescription.storage>` a job needs to use *paths*.
+
+    A job only has the ``/g/data`` and ``/scratch`` directories of the projects it requests.
+    Both a link and what it points to are included, but links inside a directory are not followed.
+
+    >>> storage_for("/g/data/ab01/x/y", "/scratch/cd02/tmp", "/g/data/ab01/z")
+    'gdata/ab01+scratch/cd02'
+
+    :param paths: The paths the job uses. ``None`` and paths on other filesystems are ignored.
+    :param extra: More storage to include, such as ``massdata/ab01``.
+    """
+    storage: dict[str, None] = {}  # ordered, without duplicates
+    for path in paths:
+        if not path:
+            continue
+        for location in (os.path.abspath(path), os.path.realpath(path)):
+            match PurePath(location).parts:
+                case (_, "g", "data", project, *_):
+                    storage[f"gdata/{project}"] = None
+                case (_, "scratch", project, *_):
+                    storage[f"scratch/{project}"] = None
+    if extra:
+        storage.update(dict.fromkeys(extra.split("+")))
+    return "+".join(storage)

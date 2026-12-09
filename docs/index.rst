@@ -81,6 +81,17 @@ The :py:mod:`pbspy.gadi` submodule has pre-defined :class:`~pbspy.QueueLimits` f
 .. note::
     Contributions are welcomed for :class:`~pbspy.QueueLimits` for other clusters.
 
+A job on Gadi must request the projects whose ``/g/data`` and ``/scratch`` directories it uses.
+:py:func:`~pbspy.gadi.storage_for` determines them from paths:
+
+.. code-block:: python
+
+    from pbspy.gadi import storage_for
+
+    job_description = JobDescription(
+        storage=storage_for("/g/data/ab01/input.zarr", "/scratch/cd02/output")
+    )
+
 Retrieving Job Output
 ~~~~~~~~~~~~~~~~~~~~~
 

@@ -174,7 +174,10 @@ class JobDescription:
     """The maximum walltime for the job. Example: ``00:05:00``."""
 
     storage: str | None = None
-    """The storage requirements for the job. Example: ``10GB``."""
+    """The storage requirements for the job. Example: ``gdata/ab01+scratch/ab01``.
+
+    On Gadi, :func:`pbspy.gadi.storage_for` determines this from paths.
+    """
 
     wd: bool = True
     """A flag indicating whether the working directory should be used."""

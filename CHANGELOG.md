@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/MaterialsPhysicsANU/pbspy/compare/v0.1.0...HEAD)
 
+### Added
+
+- Add `gadi.storage_for`, which determines the `JobDescription.storage` a job needs from the paths it uses
+
 ## [0.1.0](https://github.com/MaterialsPhysicsANU/pbspy/releases/tag/v0.1.0) - 2026-07-30
 
 ### Added
