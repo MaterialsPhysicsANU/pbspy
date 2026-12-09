@@ -5,7 +5,7 @@ Utilities for PBS job submission and output retrieval.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Self, TypeAlias
+from typing import Any, Protocol, Self, TypeAlias
 
 from pbspy._backend import Backend
 from pbspy._local_backend import LocalBackend
@@ -20,6 +20,7 @@ __all__ = [
     "JobResult",
     "QueueLimits",
     "QueueLimitsMap",
+    "ChargeModel",
     "Backend",
     "LocalBackend",
     "gadi",
@@ -136,6 +137,21 @@ QueueLimitsMap: TypeAlias = dict[str, QueueLimits]
 """
 A map of queue names to queue limits.
 """
+
+
+class ChargeModel(Protocol):
+    """How a site charges for jobs, for sites that do."""
+
+    def service_units(self, queue: str, ncpus: int, mem: float, hours: float) -> float:
+        """
+        Return the service units (SU) a job is charged.
+
+        :param queue: The queue the job runs in.
+        :param ncpus: The number of CPUs requested.
+        :param mem: The memory requested (in GB).
+        :param hours: The walltime used, or the walltime requested for the most the job can be charged.
+        """
+        ...
 
 
 @dataclass(kw_only=True)
