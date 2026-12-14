@@ -12,6 +12,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `gadi.storage_for`, which determines the `JobDescription.storage` a job needs from the paths it uses
 - Add `ChargeModel`, the service units (SU) a site charges for a job
 - Add `gadi_charges`, the charge rates of Gadi's queues (`NciCharges` and `NciRate`)
+- Add `QStatError`, raised when the state of a job is unknown because `qstat` failed
+- Add `JobNotVisibleError`, a `QStatError` that `pbs_get_states` raises when `qstat` says nothing of a job, as when the PBS server's `query_other_jobs` is False (Gadi's) for another user's job still queued or running. It holds the states of the other jobs, and a wait carries on until such a job has finished
+- Add `max_outage` to `LocalBackend`, which limits how long a wait carries on while `qstat` is failing (default: one hour)
+- Add `on_update` to `Job.wait_all()`
+- Export `pbs_get_states` and `try_get_exit_code` from `pbspy`
+
+### Changed
+
+- **Breaking**: `pbs_get_states` raises `QStatError` unless `qstat` accounts for every job
+- **Breaking**: `PBSRunner.run` takes a `timeout`, which every `qstat` call passes, so a subclass's `run` must accept it
+- Waiting for jobs polls immediately, and makes one `qstat` call for all of them
+- Waiting for jobs polls less often while `qstat` is failing, backing off from one minute to ten
+
+### Fixed
+
+- Do not treat jobs as finished when `qstat` fails
+- Call `on_update` on each status change, rather than only when a job finishes
+- Read negative exit statuses, which PBS gives to jobs it ends itself (e.g. -29 for exceeding the walltime)
+  - `JobResult.exit_code` was `None` for these jobs
+- Read the `Service Units` of jobs whose exit status comes with an explanation
+- `try_get_exit_code` returns `None` for a job whose history PBS has dropped, rather than raising
+- Submitting a job without a name gives up on a `qstat` that hangs, and names the queued job if `qstat` fails
 
 ## [0.1.0](https://github.com/MaterialsPhysicsANU/pbspy/releases/tag/v0.1.0) - 2026-07-30
 

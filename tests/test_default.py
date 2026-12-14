@@ -184,7 +184,9 @@ def test_pbs_get_result_uses_custom_paths() -> None:
                 return "custom stdout\n"
             return "custom stderr\n"
 
-        def run(self, cmd: list[str], *, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        def run(
+            self, cmd: list[str], *, input: bytes | None = None, timeout: float | None = None
+        ) -> subprocess.CompletedProcess[bytes]:
             # Override to avoid real qstat calls
             return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
 
@@ -218,7 +220,9 @@ def test_pbs_get_result_uses_default_paths_when_none() -> None:
             self.read_paths.append(path)
             return ""
 
-        def run(self, cmd: list[str], *, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        def run(
+            self, cmd: list[str], *, input: bytes | None = None, timeout: float | None = None
+        ) -> subprocess.CompletedProcess[bytes]:
             return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
 
     runner = _FileTrackingRunner()
@@ -237,6 +241,64 @@ def test_pbs_get_result_uses_default_paths_when_none() -> None:
     assert result.error == ""
 
 
+_RULE = "=" * 86
+
+_WALLTIME_KILL_OUTPUT = f"""partial output
+{_RULE}
+                  Resource Usage on 2026-08-13 10:22:21:
+   Job Id:             123.gadi-pbs
+   Project:            ab01
+   Exit Status:        -29 (Job failed due to exceeding walltime)
+   Service Units:      194.99
+   NCPUs Requested:    48                  CPU Time Used: 08:25:48
+   Memory Requested:   235.0GB               Memory Used: 42.04GB
+   Walltime Requested: 02:00:00            Walltime Used: 02:01:52
+   JobFS Requested:    100.0MB                JobFS Used: 0B
+{_RULE}
+"""
+
+
+def test_pbs_get_result_reads_a_walltime_kill() -> None:
+    """The stats of a job PBS killed: a negative exit status, followed by an explanation."""
+    from pbspy._pbs_core import PBSRunner, pbs_get_result
+
+    class _OutputRunner(PBSRunner):
+        def read_file(self, path: str) -> str:
+            return _WALLTIME_KILL_OUTPUT if path.endswith(".o123") else ""
+
+        def run(
+            self, cmd: list[str], *, input: bytes | None = None, timeout: float | None = None
+        ) -> subprocess.CompletedProcess[bytes]:
+            raise AssertionError("the output file has the exit status")
+
+    result = pbs_get_result(Job(job_id="123.gadi-pbs", job_name="job_a"), runner=_OutputRunner())
+
+    assert result.exit_code == -29
+    assert result.output == "partial output"
+    assert result.stats is not None
+    assert result.stats["Exit Status"] == "-29"
+    assert result.stats["Service Units"] == "194.99"
+    assert result.stats["CPU Time Used"] == "08:25:48"
+    assert result.stats["Walltime Used"] == "02:01:52"
+    assert len(result.stats) == 12
+
+
+@pytest.mark.parametrize(
+    ("line", "exit_code"),
+    [(b"    Exit_status = -29\n", -29), (b"    Exit_status = 271\n", 271), (b"    job_state = R\n", None)],
+)
+def test_try_get_exit_code(line: bytes, exit_code: int | None) -> None:
+    from pbspy._pbs_core import PBSRunner, try_get_exit_code
+
+    class _StatusRunner(PBSRunner):
+        def run(
+            self, cmd: list[str], *, input: bytes | None = None, timeout: float | None = None
+        ) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"Job Id: 123.gadi-pbs\n" + line, stderr=b"")
+
+    assert try_get_exit_code("123.gadi-pbs", runner=_StatusRunner()) == exit_code
+
+
 # ---------------------------------------------------------------------------
 # pbs_get_states / pbs_delete / Job.cancel
 # ---------------------------------------------------------------------------
@@ -250,7 +312,9 @@ def test_pbs_get_states_single_qstat_call() -> None:
         def __init__(self) -> None:
             self.calls: list[list[str]] = []
 
-        def run(self, cmd: list[str], *, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        def run(
+            self, cmd: list[str], *, input: bytes | None = None, timeout: float | None = None
+        ) -> subprocess.CompletedProcess[bytes]:
             self.calls.append(cmd)
             stdout = (
                 b"Job id            Name             User              Time Use S Queue\n"
@@ -258,7 +322,8 @@ def test_pbs_get_states_single_qstat_call() -> None:
                 b"123.gadi-pbs      job_a            user00            00:00:12 R normal\n"
                 b"124.gadi-pbs      job_b            user00            00:00:00 Q normal\n"
             )
-            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr=b"")
+            stderr = b"qstat: 125.gadi-pbs Job has finished, use -x or -H to obtain historical job information\n"
+            return subprocess.CompletedProcess(cmd, 35, stdout=stdout, stderr=stderr)
 
     runner = _RecordingRunner()
     states = pbs_get_states(["123.gadi-pbs", "124.gadi-pbs", "125.gadi-pbs"], runner=runner)
@@ -268,7 +333,7 @@ def test_pbs_get_states_single_qstat_call() -> None:
     assert states == {
         "123.gadi-pbs": "R",
         "124.gadi-pbs": "Q",
-        "125.gadi-pbs": None,  # not listed => finished
+        "125.gadi-pbs": None,  # finished
     }
 
 
@@ -277,7 +342,9 @@ def test_pbs_get_states_empty_list() -> None:
     from pbspy._pbs_core import PBSRunner, pbs_get_states
 
     class _FailIfCalledRunner(PBSRunner):
-        def run(self, cmd: list[str], *, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        def run(
+            self, cmd: list[str], *, input: bytes | None = None, timeout: float | None = None
+        ) -> subprocess.CompletedProcess[bytes]:
             raise AssertionError("qstat should not be called for an empty job list")
 
     assert pbs_get_states([], runner=_FailIfCalledRunner()) == {}
@@ -291,7 +358,9 @@ def test_pbs_delete_single_qdel_call() -> None:
         def __init__(self) -> None:
             self.calls: list[list[str]] = []
 
-        def run(self, cmd: list[str], *, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        def run(
+            self, cmd: list[str], *, input: bytes | None = None, timeout: float | None = None
+        ) -> subprocess.CompletedProcess[bytes]:
             self.calls.append(cmd)
             return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
 
@@ -307,7 +376,9 @@ def test_pbs_delete_idempotent_for_finished_jobs() -> None:
     from pbspy._pbs_core import PBSRunner, pbs_delete
 
     class _FinishedRunner(PBSRunner):
-        def run(self, cmd: list[str], *, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        def run(
+            self, cmd: list[str], *, input: bytes | None = None, timeout: float | None = None
+        ) -> subprocess.CompletedProcess[bytes]:
             return subprocess.CompletedProcess(cmd, 1, stdout=b"", stderr=b"qdel: Job has finished 123.gadi-pbs")
 
     pbs_delete(["123.gadi-pbs"], runner=_FinishedRunner())  # should not raise
@@ -318,7 +389,9 @@ def test_pbs_delete_idempotent_for_unknown_jobs() -> None:
     from pbspy._pbs_core import PBSRunner, pbs_delete
 
     class _UnknownRunner(PBSRunner):
-        def run(self, cmd: list[str], *, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        def run(
+            self, cmd: list[str], *, input: bytes | None = None, timeout: float | None = None
+        ) -> subprocess.CompletedProcess[bytes]:
             return subprocess.CompletedProcess(cmd, 1, stdout=b"", stderr=b"qdel: Unknown Job Id 123.gadi-pbs")
 
     pbs_delete(["123.gadi-pbs"], runner=_UnknownRunner())  # should not raise
@@ -329,7 +402,9 @@ def test_pbs_delete_raises_on_other_errors() -> None:
     from pbspy._pbs_core import PBSRunner, pbs_delete
 
     class _BrokenRunner(PBSRunner):
-        def run(self, cmd: list[str], *, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        def run(
+            self, cmd: list[str], *, input: bytes | None = None, timeout: float | None = None
+        ) -> subprocess.CompletedProcess[bytes]:
             return subprocess.CompletedProcess(cmd, 1, stdout=b"", stderr=b"qdel: permission denied")
 
     with pytest.raises(RuntimeError, match="permission denied"):
