@@ -28,12 +28,14 @@ def _failure(stderr: bytes, status: int = 1) -> subprocess.CompletedProcess[byte
 
 OUTAGE = _failure(b"qstat: cannot connect to server gadi-pbs (errno=111)\n")
 UNKNOWN = _failure(b"qstat: Unknown Job Id 1.gadi-pbs\n", 153)  # as once PBS has dropped a job's history
+HIDDEN = "hidden"  # the state of another user's job that is still queued or running, of which qstat says nothing
 
 
 class _FakeQstat(PBSRunner):
     """Answers each call with the next of *answers*, as Gadi's ``qstat`` prints them.
 
-    An answer is the state of every job (``None`` for a finished one), a `_failure`, or an exception to raise.
+    An answer is the state of every job (``None`` for a finished one, `HIDDEN` for another user's), a `_failure`,
+    or an exception to raise.
     """
 
     def __init__(self, *answers: _Answer) -> None:
@@ -61,7 +63,7 @@ class _FakeQstat(PBSRunner):
                 gone += (
                     f"qstat: {number}.gadi-pbs Job has finished, use -x or -H to obtain historical job information\n"
                 )
-            else:
+            elif state != HIDDEN:
                 table += f"{number}.gadi-pbs      job_a            user00            00:00:12 {state} normal-exec\n"
         return subprocess.CompletedProcess(cmd, 35 if gone else 0, table.encode(), gone.encode())
 
@@ -118,21 +120,30 @@ def test_a_failed_qstat_does_not_mean_finished(answer: _Answer, message: str) ->
         pbs_get_states(["12.gadi-pbs", "2.gadi-pbs"], _FakeQstat(answer))
 
 
-def test_another_users_job_is_not_visible_and_waiting_will_not_help(clock: _Clock) -> None:
+def test_qstat_says_nothing_of_another_users_job() -> None:
     # Gadi, asked as one user about another's running job (1) and a finished job (2):
     # nothing at all of 1, and the exit status of 2
-    answer = subprocess.CompletedProcess(
-        ["qstat"], 35, b"", b"qstat: 2.gadi-pbs Job has finished, use -x or -H to obtain historical job information\n"
-    )
     with pytest.raises(JobNotVisibleError, match=r"nothing of 1\.gadi-pbs: .*query_other_jobs is False") as error:
-        pbs_wait_for_jobs(_jobs(1, 2), runner=_FakeQstat(answer))
-    assert error.value.job_ids == ["1.gadi-pbs"]
-    assert clock.slept == 0
+        pbs_get_states(["1.gadi-pbs", "2.gadi-pbs"], _FakeQstat({"1": HIDDEN, "2": None}))
+    assert (error.value.job_ids, error.value.states) == (["1.gadi-pbs"], {"2.gadi-pbs": None})
     # a process pool pickles it, and pickle rebuilds it from its message
-    assert pickle.loads(pickle.dumps(error.value)).job_ids == ["1.gadi-pbs"]
-    # asked about 1 alone: nothing at all, and exit 0
-    with pytest.raises(JobNotVisibleError):
-        pbs_get_states(["1.gadi-pbs"], _FakeQstat(subprocess.CompletedProcess(["qstat"], 0, b"", b"")))
+    copy = pickle.loads(pickle.dumps(error.value))
+    assert (copy.job_ids, copy.states) == (error.value.job_ids, error.value.states)
+
+
+def test_a_wait_carries_on_until_another_users_job_has_finished(
+    clock: _Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # qstat says nothing of 1, alone (exit 0) or with others, until it has finished
+    runner = _FakeQstat({"1": HIDDEN, "2": "R"}, {"1": HIDDEN, "2": None}, {"1": HIDDEN}, {"1": None})
+    updates: list[tuple[str, str | None]] = []
+
+    pbs_wait_for_jobs(_jobs(1, 2), lambda job_id, state: updates.append((job_id, state)), runner)
+
+    one, two = "1.gadi-pbs", "2.gadi-pbs"
+    assert updates == [(two, "R"), (two, None), (one, None)]
+    assert clock.slept == 3 * 60
+    assert [record.getMessage().endswith("Waiting for them to finish") for record in caplog.records] == [True]
 
 
 def test_reading_an_exit_code_fails_only_if_qstat_does() -> None:
