@@ -77,6 +77,13 @@ Resource limits for a queue must be provided in a :class:`~pbspy.QueueLimits`.
 Note that some PBS systems do not make such information queryable anyway.
 
 The :py:mod:`pbspy.gadi` submodule has pre-defined :class:`~pbspy.QueueLimits` for the Gadi supercomputer.
+Its ``gadi_charges``, a :class:`~pbspy.ChargeModel`, gives the service units (SU) a job will use:
+
+.. code-block:: python
+
+    from pbspy.gadi import gadi_charges
+
+    gadi_charges.service_units("normal", ncpus=8, mem=48, hours=0.5)  # 12.0
 
 .. note::
     Contributions are welcomed for :class:`~pbspy.QueueLimits` for other clusters.
