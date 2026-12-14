@@ -6,7 +6,16 @@ import subprocess
 
 import pytest
 
-from pbspy import Backend, Job, JobResult, LocalBackend, QStatError, pbs_get_states, try_get_exit_code
+from pbspy import (
+    Backend,
+    Job,
+    JobNotVisibleError,
+    JobResult,
+    LocalBackend,
+    QStatError,
+    pbs_get_states,
+    try_get_exit_code,
+)
 from pbspy._pbs_core import PBSRunner, pbs_wait_for_jobs
 
 _Answer = dict[str, str | None] | subprocess.CompletedProcess[bytes] | Exception
@@ -106,6 +115,18 @@ def test_an_unknown_job_has_finished() -> None:
 def test_a_failed_qstat_does_not_mean_finished(answer: _Answer, message: str) -> None:
     with pytest.raises(QStatError, match=message):
         pbs_get_states(["12.gadi-pbs", "2.gadi-pbs"], _FakeQstat(answer))
+
+
+def test_another_users_job_is_not_visible_and_waiting_will_not_help(clock: _Clock) -> None:
+    # Gadi, asked as one user about another's running job (1) and a finished job (2):
+    # nothing at all of 1, and the exit status of 2
+    answer = subprocess.CompletedProcess(
+        ["qstat"], 35, b"", b"qstat: 2.gadi-pbs Job has finished, use -x or -H to obtain historical job information\n"
+    )
+    with pytest.raises(JobNotVisibleError, match=r"nothing of 1\.gadi-pbs: jobs of another user") as error:
+        pbs_wait_for_jobs(_jobs(1, 2), runner=_FakeQstat(answer))
+    assert error.value.job_ids == ["1.gadi-pbs"]
+    assert clock.slept == 0
 
 
 def test_reading_an_exit_code_can_fail_too() -> None:

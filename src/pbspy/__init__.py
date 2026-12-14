@@ -10,7 +10,7 @@ from typing import Any, Protocol, Self, TypeAlias
 
 from pbspy._backend import Backend
 from pbspy._local_backend import LocalBackend
-from pbspy._pbs_core import QStatError, pbs_get_states, try_get_exit_code
+from pbspy._pbs_core import JobNotVisibleError, QStatError, pbs_get_states, try_get_exit_code
 
 # Shared LocalBackend instance so all locally-submitted jobs are grouped together
 # when calling Job.wait_all() / Job.result_all(), restoring concurrent polling.
@@ -26,6 +26,7 @@ __all__ = [
     "Backend",
     "LocalBackend",
     "QStatError",
+    "JobNotVisibleError",
     "pbs_get_states",
     "try_get_exit_code",
     "gadi",

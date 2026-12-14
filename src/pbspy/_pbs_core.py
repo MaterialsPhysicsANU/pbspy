@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 __all__ = [
     "PBSRunner",
     "QStatError",
+    "JobNotVisibleError",
     "pbs_submit",
     "pbs_wait_for_jobs",
     "pbs_get_result",
@@ -45,9 +46,25 @@ DEFAULT_MAX_OUTAGE_SECONDS = 3600.0
 # What qstat and qdel say of a job that has left the queue
 _GONE_MESSAGES = ("has finished", "Unknown Job Id")
 
+# The exit statuses of a qstat that answered: 35 when a job it was asked about has finished, 153 when one is unknown
+_ANSWERED_STATUSES = (0, 35, 153)
+
 
 class QStatError(RuntimeError):
     """``qstat`` failed, so the state of a job is unknown. It may still be queued or running."""
+
+
+class JobNotVisibleError(QStatError):
+    """
+    ``qstat`` answered but said nothing of some jobs: *job_ids*.
+
+    PBS can hide other users' jobs. Gadi's ``qstat`` prints nothing at all for another user's job
+    that is still queued or running, and gives the exit status of the other jobs it was asked about.
+    """
+
+    def __init__(self, message: str, job_ids: list[str]) -> None:
+        super().__init__(message)
+        self.job_ids = job_ids
 
 
 class PBSRunner:
@@ -152,6 +169,7 @@ def pbs_wait_for_jobs(
     :param runner: Runs the ``qstat`` commands.
     :param max_outage: How long qstat may keep failing, in seconds. ``None`` sets no limit.
     :raises QStatError: If qstat keeps failing for longer than that. The jobs are left as they are.
+    :raises JobNotVisibleError: At once, if qstat says nothing of some jobs (another user's).
     """
     pending = list(dict.fromkeys(job.job_id for job in jobs))
     states: dict[str, str | None] = {}
@@ -160,6 +178,8 @@ def pbs_wait_for_jobs(
     while pending:
         try:
             latest = pbs_get_states(pending, runner)
+        except JobNotVisibleError:
+            raise  # waiting will not make them visible
         except QStatError as error:
             now = time.monotonic()
             outage = 0.0 if failing_since is None else now - failing_since
@@ -200,6 +220,7 @@ def pbs_get_states(job_ids: list[str], runner: PBSRunner = _LOCAL_RUNNER) -> dic
         says the job has finished or is unknown.
 
     Raises:
+        JobNotVisibleError: If ``qstat`` answers but says nothing of some jobs, as for another user's.
         QStatError: If ``qstat`` does not account for every job, e.g. because the PBS server is down.
     """
     if not job_ids:
@@ -226,7 +247,14 @@ def pbs_get_states(job_ids: list[str], runner: PBSRunner = _LOCAL_RUNNER) -> dic
             errors.append(line.strip())
 
     # A missing job has only finished if qstat says so. When qstat fails, every job is missing.
-    if any(_job_number(job_id) not in listed.keys() | gone for job_id in job_ids):
+    missing = [job_id for job_id in job_ids if _job_number(job_id) not in listed.keys() | gone]
+    if missing and not errors and process.returncode in _ANSWERED_STATUSES:
+        raise JobNotVisibleError(
+            f"qstat says nothing of {', '.join(missing)}: jobs of another user, which qstat hides, "
+            "still queued or running?",
+            missing,
+        )
+    if missing:
         reason = "; ".join(errors) or "no error message"
         raise QStatError(f"qstat failed with exit status {process.returncode} ({reason})")
 
