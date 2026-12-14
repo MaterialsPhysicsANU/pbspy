@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `ChargeModel`, the service units (SU) a site charges for a job
 - Add `gadi_charges`, the charge rates of Gadi's queues (`NciCharges` and `NciRate`)
 - Add `QStatError`, raised when the state of a job is unknown because `qstat` failed
-- Add `JobNotVisibleError`, a `QStatError` raised when `qstat` says nothing of a job, as Gadi's does for another user's job still queued or running
+- Add `JobNotVisibleError`, a `QStatError` raised when `qstat` says nothing of a job, as when the PBS server's `query_other_jobs` is False (Gadi's) for another user's job still queued or running
 - Add `max_outage` to `LocalBackend`, which limits how long a wait carries on while `qstat` is failing (default: one hour)
 - Add `on_update` to `Job.wait_all()`
 - Export `pbs_get_states` and `try_get_exit_code` from `pbspy`

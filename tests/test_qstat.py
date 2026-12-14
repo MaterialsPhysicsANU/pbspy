@@ -123,7 +123,7 @@ def test_another_users_job_is_not_visible_and_waiting_will_not_help(clock: _Cloc
     answer = subprocess.CompletedProcess(
         ["qstat"], 35, b"", b"qstat: 2.gadi-pbs Job has finished, use -x or -H to obtain historical job information\n"
     )
-    with pytest.raises(JobNotVisibleError, match=r"nothing of 1\.gadi-pbs: jobs of another user") as error:
+    with pytest.raises(JobNotVisibleError, match=r"nothing of 1\.gadi-pbs: .*query_other_jobs is False") as error:
         pbs_wait_for_jobs(_jobs(1, 2), runner=_FakeQstat(answer))
     assert error.value.job_ids == ["1.gadi-pbs"]
     assert clock.slept == 0

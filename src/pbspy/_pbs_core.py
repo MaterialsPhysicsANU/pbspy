@@ -58,8 +58,9 @@ class JobNotVisibleError(QStatError):
     """
     ``qstat`` answered but said nothing of some jobs: *job_ids*.
 
-    PBS can hide other users' jobs. Gadi's ``qstat`` prints nothing at all for another user's job
-    that is still queued or running, and gives the exit status of the other jobs it was asked about.
+    PBS hides other users' jobs when the server's ``query_other_jobs`` is False
+    (``qstat -Bf | grep query_other_jobs``). Gadi's ``qstat`` then prints nothing at all for another
+    user's job that is still queued or running, and gives the exit status of the other jobs it was asked about.
     """
 
     def __init__(self, message: str, job_ids: list[str]) -> None:
@@ -250,8 +251,8 @@ def pbs_get_states(job_ids: list[str], runner: PBSRunner = _LOCAL_RUNNER) -> dic
     missing = [job_id for job_id in job_ids if _job_number(job_id) not in listed.keys() | gone]
     if missing and not errors and process.returncode in _ANSWERED_STATUSES:
         raise JobNotVisibleError(
-            f"qstat says nothing of {', '.join(missing)}: jobs of another user, which qstat hides, "
-            "still queued or running?",
+            f"qstat says nothing of {', '.join(missing)}: jobs of another user, still queued or running, "
+            "which PBS hides when the server's query_other_jobs is False?",
             missing,
         )
     if missing:
