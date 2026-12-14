@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Breaking**: `pbs_get_states` raises `QStatError` unless `qstat` accounts for every job
+- **Breaking**: `PBSRunner.run` takes a `timeout`, which every `qstat` call passes, so a subclass's `run` must accept it
 - Waiting for jobs polls immediately, and makes one `qstat` call for all of them
 - Waiting for jobs polls less often while `qstat` is failing, backing off from one minute to ten
 

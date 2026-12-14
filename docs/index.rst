@@ -117,13 +117,17 @@ A wait asks ``qstat`` once a minute, with one call for all its jobs.
 If ``qstat`` fails, the state of the jobs is unknown and the wait carries on, asking less often: after 1, 2, 4 and 8 minutes, then every 10.
 A :class:`~pbspy.QStatError` is raised if it keeps failing for an hour, which leaves the jobs as they are.
 PBS hides other users' jobs when the server's ``query_other_jobs`` is False (``qstat -Bf | grep query_other_jobs``): ``qstat`` then says nothing of them, and the wait raises a :class:`~pbspy.JobNotVisibleError` at once.
-Submit with a different ``max_outage`` to change the limit:
+To change the limit, submit with a backend that sets ``max_outage``.
+Share it between the jobs, as :py:meth:`~pbspy.Job.result_all()` waits for each backend's jobs in turn:
 
 .. code-block:: python
 
     from pbspy import LocalBackend
 
-    job: Job = job_description.submit(backend=LocalBackend(max_outage=600))
+    backend = LocalBackend(max_outage=600)
+    jobs: list[Job] = [
+        job_description.submit(backend=backend) for job_description in job_descriptions
+    ]
 
 
 License
