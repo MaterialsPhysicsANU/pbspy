@@ -26,6 +26,9 @@ class LocalBackend(Backend):
     available on ``PATH``.
     """
 
+    # for subclasses that skip __init__, and for backends pickled by pbspy 0.1.0, which had none
+    max_outage: float | None = core.DEFAULT_MAX_OUTAGE_SECONDS
+
     def __init__(self, max_outage: float | None = core.DEFAULT_MAX_OUTAGE_SECONDS) -> None:
         """
         :param max_outage: How long ``qstat`` may keep failing before :meth:`wait`

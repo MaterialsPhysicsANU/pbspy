@@ -63,9 +63,10 @@ class JobNotVisibleError(QStatError):
     user's job that is still queued or running, and gives the exit status of the other jobs it was asked about.
     """
 
-    def __init__(self, message: str, job_ids: list[str]) -> None:
+    def __init__(self, message: str, job_ids: list[str] | None = None) -> None:
         super().__init__(message)
-        self.job_ids = job_ids
+        # job_ids has a default because pickle rebuilds an exception from its message, then restores job_ids
+        self.job_ids = job_ids if job_ids is not None else []
 
 
 class PBSRunner:
@@ -101,21 +102,26 @@ def _job_number(job_id: str) -> str:
 
 
 def _get_job_name(job_id: str, runner: PBSRunner = _LOCAL_RUNNER) -> str:
-    process = runner.run(["qstat", "-fx", job_id])
+    # qsub has queued the job by now, so the errors name it
+    failed = f"Submitted {job_id}, but could not get its name"
+    try:
+        process = _qstat(["-fx", job_id], runner)
+    except QStatError as error:
+        raise QStatError(f"{failed}: {error}") from error
     if process.returncode != 0:
-        raise RuntimeError(f"Failed to get job status: {process.stderr.decode('utf-8')}")
+        raise QStatError(f"{failed}: {process.stderr.decode('utf-8').strip()}")
     output = process.stdout.decode("utf-8")
     re_match = re.search(r"Job_Name = ([^\s]+)", output)
     if re_match is not None:
         group = re_match.group(1)
         assert group
         return group
-    raise RuntimeError("Could not retrieve job name")
+    raise RuntimeError(failed)
 
 
 def try_get_exit_code(job_id: str, runner: PBSRunner = _LOCAL_RUNNER) -> int | None:
     """
-    Return the exit status of a finished PBS job, or ``None`` if unavailable.
+    Return the exit status of a finished PBS job, or ``None`` if unavailable, as once PBS has dropped its history.
 
     The status is negative when PBS ended the job itself, e.g. -29 for exceeding its walltime.
 
@@ -124,7 +130,10 @@ def try_get_exit_code(job_id: str, runner: PBSRunner = _LOCAL_RUNNER) -> int | N
     """
     process = _qstat(["-fx", job_id], runner)
     if process.returncode != 0:
-        raise QStatError(f"Failed to get job status: {process.stderr.decode('utf-8')}")
+        stderr = process.stderr.decode("utf-8")
+        if any(message in stderr for message in _GONE_MESSAGES):
+            return None
+        raise QStatError(f"Failed to get job status: {stderr}")
     output = process.stdout.decode("utf-8")
     exit_code_match = re.search(r"Exit_status = (-?\d+)", output)
     if exit_code_match is not None:
@@ -140,6 +149,10 @@ def pbs_submit(script: str, name: str | None, runner: PBSRunner = _LOCAL_RUNNER)
 
     Returns:
         A tuple of ``(job_id, job_name)``.
+
+    Raises:
+        QStatError: If *name* is ``None`` and ``qstat`` fails to give the job's name. The job is queued, and the
+            message names it.
     """
     process = runner.run(["qsub"], input=script.encode("utf-8"))
     if process.returncode != 0:

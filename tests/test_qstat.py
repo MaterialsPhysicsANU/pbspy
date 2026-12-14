@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pickle
 import subprocess
 
 import pytest
@@ -16,16 +17,17 @@ from pbspy import (
     pbs_get_states,
     try_get_exit_code,
 )
-from pbspy._pbs_core import PBSRunner, pbs_wait_for_jobs
+from pbspy._pbs_core import PBSRunner, pbs_submit, pbs_wait_for_jobs
 
 _Answer = dict[str, str | None] | subprocess.CompletedProcess[bytes] | Exception
 
 
-def _failure(stderr: bytes) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.CompletedProcess(["qstat"], 1, b"", stderr)
+def _failure(stderr: bytes, status: int = 1) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.CompletedProcess(["qstat"], status, b"", stderr)
 
 
 OUTAGE = _failure(b"qstat: cannot connect to server gadi-pbs (errno=111)\n")
+UNKNOWN = _failure(b"qstat: Unknown Job Id 1.gadi-pbs\n", 153)  # as once PBS has dropped a job's history
 
 
 class _FakeQstat(PBSRunner):
@@ -95,8 +97,7 @@ def test_ids_may_leave_out_the_server_name() -> None:
 
 
 def test_an_unknown_job_has_finished() -> None:
-    runner = _FakeQstat(_failure(b"qstat: Unknown Job Id 1.gadi-pbs\n"))
-    assert pbs_get_states(["1.gadi-pbs"], runner) == {"1.gadi-pbs": None}
+    assert pbs_get_states(["1.gadi-pbs"], _FakeQstat(UNKNOWN)) == {"1.gadi-pbs": None}
 
 
 @pytest.mark.parametrize(
@@ -127,11 +128,30 @@ def test_another_users_job_is_not_visible_and_waiting_will_not_help(clock: _Cloc
         pbs_wait_for_jobs(_jobs(1, 2), runner=_FakeQstat(answer))
     assert error.value.job_ids == ["1.gadi-pbs"]
     assert clock.slept == 0
+    # a process pool pickles it, and pickle rebuilds it from its message
+    assert pickle.loads(pickle.dumps(error.value)).job_ids == ["1.gadi-pbs"]
+    # asked about 1 alone: nothing at all, and exit 0
+    with pytest.raises(JobNotVisibleError):
+        pbs_get_states(["1.gadi-pbs"], _FakeQstat(subprocess.CompletedProcess(["qstat"], 0, b"", b"")))
 
 
-def test_reading_an_exit_code_can_fail_too() -> None:
+def test_reading_an_exit_code_fails_only_if_qstat_does() -> None:
     with pytest.raises(QStatError, match="cannot connect to server"):
         try_get_exit_code("1.gadi-pbs", _FakeQstat(OUTAGE))
+    assert try_get_exit_code("1.gadi-pbs", _FakeQstat(UNKNOWN)) is None
+
+
+def test_a_failed_qstat_after_qsub_names_the_queued_job() -> None:
+    class _Qsub(_FakeQstat):
+        def run(
+            self, cmd: list[str], *, input: bytes | None = None, timeout: float | None = None
+        ) -> subprocess.CompletedProcess[bytes]:
+            if cmd[0] == "qsub":
+                return subprocess.CompletedProcess(cmd, 0, b"123.gadi-pbs\n", b"")
+            return super().run(cmd, input=input, timeout=timeout)
+
+    with pytest.raises(QStatError, match=r"^Submitted 123\.gadi-pbs, but could not get its name: .*cannot connect"):
+        pbs_submit("true\n", None, _Qsub(OUTAGE))
 
 
 def test_the_runner_stops_a_command_that_hangs() -> None:
